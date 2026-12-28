@@ -257,7 +257,6 @@ var CSS = `
       conic-gradient(from 0deg,
         oklch(.70 .16 0), oklch(.70 .16 60), oklch(.70 .16 120),
         oklch(.70 .16 180), oklch(.70 .16 240), oklch(.70 .16 300), oklch(.70 .16 360));
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
     cursor: crosshair;
     touch-action: none;
   }
@@ -459,6 +458,11 @@ var theme = PREFS.theme || (matchMedia('(prefers-color-scheme: dark)').matches ?
 // Small screens default to the compact answer key; the menu can flip it.
 var compact = PREFS.compact === true;
 var last = null;
+var rgb = false;
+var rgbHue = 0;
+var rgbRaf = 0;
+var rgbLast = 0;
+var rgbHold = false;
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -485,6 +489,34 @@ function paint() {
   var wheel = document.querySelector('.wheel');
   wheel.style.setProperty('--hue', hue);
   wheel.setAttribute('aria-valuenow', String(hue));
+}
+
+function rgbTick(now) {
+  if (!rgb) return;
+  if (rgbHold) rgbHue = hue;
+  else {
+    if (rgbLast) rgbHue = (rgbHue + Math.min(now - rgbLast, 100) * 0.5) % 360;
+    var next = Math.round(rgbHue) % 360;
+    if (next !== hue) {
+      hue = next;
+      paint();
+    }
+  }
+  rgbLast = now;
+  rgbRaf = requestAnimationFrame(rgbTick);
+}
+
+function setRgb(on) {
+  if (on === rgb) return;
+  rgb = on;
+  cancelAnimationFrame(rgbRaf);
+  if (rgb) {
+    rgbHue = hue;
+    rgbLast = 0;
+    rgbRaf = requestAnimationFrame(rgbTick);
+  } else {
+    send('hue', hue);
+  }
 }
 
 function send() {
@@ -666,26 +698,58 @@ function boot() {
 
   var wheel = root.querySelector('.wheel');
   var spinning = false;
+  var takeover = false;
+  var lastAngle = null;
+  var spin = 0;
 
   function pick(e) {
     var rect = wheel.getBoundingClientRect();
     var x = e.clientX - (rect.left + rect.width / 2);
     var y = e.clientY - (rect.top + rect.height / 2);
-    var next = Math.round((Math.atan2(y, x) * 180 / Math.PI + 90 + 360) % 360);
-    if (next === hue) return;
-    hue = next;
-    paint();
+    var angle = Math.atan2(y, x) * 180 / Math.PI + 90;
+
+    if (lastAngle !== null) {
+      var delta = angle - lastAngle;
+      if (delta > 180) delta -= 360;
+      else if (delta < -180) delta += 360;
+      spin += delta;
+    }
+    lastAngle = angle;
+
+    var next = Math.round((angle + 360) % 360);
+    if (!takeover && next !== hue) {
+      hue = next;
+      paint();
+    }
+
+    if (Math.abs(Math.round(spin)) >= 720) {
+      spin = 0;
+      setRgb(!rgb);
+      takeover = rgb;
+      rgbHold = false;
+    }
+  }
+
+  function release() {
+    spinning = false;
+    takeover = false;
+    rgbHold = false;
+    lastAngle = null;
+    send('hue', hue);
   }
 
   wheel.addEventListener('pointerdown', function (e) {
     spinning = true;
+    takeover = false;
+    rgbHold = rgb;
+    lastAngle = null;
     wheel.setPointerCapture(e.pointerId);
     pick(e);
     e.preventDefault();
   });
   wheel.addEventListener('pointermove', function (e) { if (spinning) pick(e); });
-  wheel.addEventListener('pointerup', function () { spinning = false; send('hue', hue); });
-  wheel.addEventListener('pointercancel', function () { spinning = false; send('hue', hue); });
+  wheel.addEventListener('pointerup', release);
+  wheel.addEventListener('pointercancel', release);
 
   send('ready');
 }
